@@ -317,6 +317,9 @@ pub enum LedgerReason {
     Release,
     Trade,
     Fee,
+    Margin,
+    Split,
+    Merge,
 }
 
 /// One row of the append-only balance journal, newest first.
@@ -391,6 +394,23 @@ pub struct WithdrawResponse {
     /// original id.
     pub withdrawal_id: Uuid,
     pub status: WithdrawStatus,
+}
+
+/// A split of USDC into a market's two outcome tokens, or a merge of the two
+/// back into USDC.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct ConversionRequest {
+    pub venue: Venue,
+    pub condition_id: B256,
+    /// USDC to split, or the amount of each outcome token to merge. One USDC
+    /// is one of each token.
+    pub amount: U256,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct ConversionResponse {
+    /// Globally unique. The ledger entries of the conversion reference it.
+    pub conversion_id: Uuid,
 }
 
 // RFQ

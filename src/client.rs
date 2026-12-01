@@ -7,13 +7,13 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::types::{
-    ApiKeySummary, AssetId, AuditEvent, BalanceResponse, Chain, CreateApiKeyRequest,
-    CreateApiKeyResponse, CreateDepositAddressRequest, CreateQuoteBody, DepositAddress,
-    ErrorResponse, GetDepositAddressesResponse, GetQuotesByRequestResponse, LedgerEntry,
-    LedgerQuery, LoginRequest, LoginResponse, OfferQuoteResponse, Page, PublicQuoteRequest,
-    QuoteId, RequestId, RequestQuoteBody, RequestQuoteResponse, SignupRequest, SignupResponse,
-    UsdcBalanceResponse, UserQuote, UserRfqMatch, Venue, VenueBalance, WithdrawRequest,
-    WithdrawResponse, WsTicketResponse,
+    ApiKeySummary, AssetId, AuditEvent, B256, BalanceResponse, Chain, ConversionRequest,
+    ConversionResponse, CreateApiKeyRequest, CreateApiKeyResponse, CreateDepositAddressRequest,
+    CreateQuoteBody, DepositAddress, ErrorResponse, GetDepositAddressesResponse,
+    GetQuotesByRequestResponse, LedgerEntry, LedgerQuery, LoginRequest, LoginResponse,
+    OfferQuoteResponse, Page, PublicQuoteRequest, QuoteId, RequestId, RequestQuoteBody,
+    RequestQuoteResponse, SignupRequest, SignupResponse, U256, UsdcBalanceResponse, UserQuote,
+    UserRfqMatch, Venue, VenueBalance, WithdrawRequest, WithdrawResponse, WsTicketResponse,
 };
 use crate::{Error, Result};
 
@@ -281,6 +281,42 @@ impl Client {
     /// scope.
     pub async fn withdraw(&self, body: &WithdrawRequest) -> Result<WithdrawResponse> {
         self.request(Method::POST, "/custody/withdraw", Some(body), true)
+            .await
+    }
+
+    /// Split `amount` USDC into `amount` of each outcome token of a market.
+    /// Balances move as soon as the call returns. Requires the `trade` scope.
+    pub async fn split(
+        &self,
+        venue: Venue,
+        condition_id: B256,
+        amount: U256,
+    ) -> Result<ConversionResponse> {
+        let body = ConversionRequest {
+            venue,
+            condition_id,
+            amount,
+        };
+
+        self.request(Method::POST, "/custody/split", Some(&body), true)
+            .await
+    }
+
+    /// Merge `amount` of each outcome token of a market into `amount` USDC.
+    /// Balances move as soon as the call returns. Requires the `trade` scope.
+    pub async fn merge(
+        &self,
+        venue: Venue,
+        condition_id: B256,
+        amount: U256,
+    ) -> Result<ConversionResponse> {
+        let body = ConversionRequest {
+            venue,
+            condition_id,
+            amount,
+        };
+
+        self.request(Method::POST, "/custody/merge", Some(&body), true)
             .await
     }
 
