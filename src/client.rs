@@ -705,8 +705,9 @@ impl ReconnectingUserStream {
     }
 }
 
-/// A path with a growing query string. Values are hex ids, enum names,
-/// cursors, and numbers, none of which need percent-encoding.
+/// A path with a growing query string. Values are percent-encoded, so the
+/// string signed is the string sent: a raw `+`, as in an RFC 3339 offset,
+/// would reach the server as a space.
 struct QueryString {
     path: String,
     sep: char,
@@ -724,7 +725,18 @@ impl QueryString {
         self.path.push(self.sep);
         self.path.push_str(key);
         self.path.push('=');
-        self.path.push_str(value);
+
+        for byte in value.bytes() {
+            let unreserved =
+                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~');
+
+            if unreserved {
+                self.path.push(char::from(byte));
+            } else {
+                self.path.push_str(&format!("%{byte:02X}"));
+            }
+        }
+
         self.sep = '&';
     }
 
@@ -779,6 +791,27 @@ mod tests {
         let api_key = format!("{:?}", Credential::api_key("key-id", "super-secret"));
         assert!(api_key.contains("key-id"));
         assert!(!api_key.contains("super-secret"));
+    }
+
+    #[test]
+    fn query_values_are_percent_encoded() {
+        let mut query = QueryString::new("/custody/get-ledger");
+        query.push("from", "2026-12-02T10:00:00.5+00:00");
+        query.push("asset_ids", "0xab,0xcd");
+        query.push("limit", "100");
+
+        assert_eq!(
+            query.path,
+            "/custody/get-ledger?from=2026-12-02T10%3A00%3A00.5%2B00%3A00&asset_ids=0xab%2C0xcd&limit=100"
+        );
+
+        // The URL parser leaves the encoded query alone, so what is signed
+        // is what goes on the wire.
+        let url = reqwest::Url::parse(&format!("https://api.example.com{}", query.path)).unwrap();
+        assert_eq!(
+            format!("{}?{}", url.path(), url.query().unwrap()),
+            query.path
+        );
     }
 
     #[test]
