@@ -11,9 +11,10 @@ use crate::types::{
     ConversionResponse, CreateApiKeyRequest, CreateApiKeyResponse, CreateDepositAddressRequest,
     CreateQuoteBody, DepositAddress, ErrorResponse, GetDepositAddressesResponse,
     GetQuotesByRequestResponse, LedgerEntry, LedgerQuery, LoginRequest, LoginResponse,
-    OfferQuoteResponse, Page, PublicQuoteRequest, QuoteId, RequestId, RequestQuoteBody,
-    RequestQuoteResponse, SignupRequest, SignupResponse, U256, UsdcBalanceResponse, UserQuote,
-    UserRfqMatch, Venue, VenueBalance, WithdrawRequest, WithdrawResponse, WsTicketResponse,
+    OfferQuoteResponse, Page, PublicQuoteRequest, QuoteBasketBody, QuoteId, RequestId,
+    RequestQuoteBody, RequestQuoteResponse, SignupRequest, SignupResponse, U256,
+    UsdcBalanceResponse, UserQuote, UserRfqMatch, Venue, VenueBalance, WithdrawRequest,
+    WithdrawResponse, WsTicketResponse,
 };
 use crate::{Error, Result};
 
@@ -504,10 +505,23 @@ impl Client {
             .await
     }
 
+    /// Quote an open basket request with one price per leg, in the request's
+    /// leg order. Prices are scaled by [`crate::types::SCALE_FACTOR`].
+    pub async fn quote_basket(
+        &self,
+        request_id: RequestId,
+        prices: &[u64],
+    ) -> Result<OfferQuoteResponse> {
+        let body = QuoteBasketBody { request_id, prices };
+
+        self.request(Method::POST, "/rfq/basket/quote", Some(&body), true)
+            .await
+    }
+
     // Websockets
 
     /// Connect the user event stream: quotes on the user's requests, RFQ
-    /// matches, and trade events. Mints a fresh ticket per call.
+    /// and basket matches, and trade events. Mints a fresh ticket per call.
     #[cfg(feature = "ws")]
     pub async fn user_stream(&self) -> Result<crate::ws::EventStream> {
         let ws_url = self.ws_url.as_deref().ok_or(Error::MissingWsUrl)?;
@@ -528,6 +542,16 @@ impl Client {
         let ticket = self.ws_ticket().await?.ticket;
 
         crate::ws::connect_rfq(ws_url, &ticket, markets).await
+    }
+
+    /// Subscribe to every basket request. Returns the open-request snapshot
+    /// together with the live event stream. Mints a fresh ticket per call.
+    #[cfg(feature = "ws")]
+    pub async fn basket_stream(&self) -> Result<crate::ws::BasketSubscription> {
+        let ws_url = self.ws_url.as_deref().ok_or(Error::MissingWsUrl)?;
+        let ticket = self.ws_ticket().await?.ticket;
+
+        crate::ws::connect_basket(ws_url, &ticket).await
     }
 
     /// The user stream with automatic reconnection: when the connection

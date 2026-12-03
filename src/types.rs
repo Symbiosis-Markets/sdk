@@ -531,6 +531,63 @@ pub struct UserRfqMatch {
     pub created_at: DateTime<Utc>,
 }
 
+/// One token of a basket. `side` is the requester's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BasketLeg {
+    pub venue_id: Venue,
+    pub asset_id: AssetId,
+    pub amount: U256,
+    pub side: Side,
+}
+
+/// A basket request as disclosed to quoters: several tokens filled all or
+/// nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BasketRequest {
+    pub request_id: RequestId,
+    /// Sorted by token.
+    pub legs: Vec<BasketLeg>,
+    pub expires_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct QuoteBasketBody<'a> {
+    pub request_id: RequestId,
+    /// One per leg, in the request's leg order. Scaled by [`SCALE_FACTOR`].
+    pub prices: &'a [u64],
+}
+
+/// A price for every leg of a basket request, sent to the requester.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct BasketQuote {
+    pub quote_id: QuoteId,
+    pub request_id: RequestId,
+    pub requester_id: UserId,
+    /// One per leg, in the request's leg order. Scaled by [`SCALE_FACTOR`].
+    pub prices: Vec<u64>,
+    /// The portfolio's advance once the quote is accepted. Zero without a
+    /// portfolio.
+    pub advance: U256,
+    /// USDC the requester pays on accept. At most one of `paid` and
+    /// `received` is non-zero.
+    pub paid: U256,
+    /// USDC the requester receives on accept.
+    pub received: U256,
+    pub expires_at: DateTime<Utc>,
+}
+
+/// An accepted basket quote, sent to both sides.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct BasketMatch {
+    pub quote_id: QuoteId,
+    pub request_id: RequestId,
+    pub requester_id: UserId,
+    pub quoter_id: UserId,
+    pub legs: Vec<BasketLeg>,
+    /// One per leg. Scaled by [`SCALE_FACTOR`].
+    pub prices: Vec<u64>,
+}
+
 /// A venue and asset pair identifying a single market.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct BookIdentifier {
