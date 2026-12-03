@@ -1,13 +1,15 @@
-//! The user and RFQ websocket streams.
+//! The user, RFQ and basket websocket streams.
 //!
 //! Connections authenticate with a short-lived ticket passed as the `ticket`
 //! query parameter, minted by [`crate::Client::ws_ticket`]. The RFQ stream
 //! opens with a handshake naming the subscribed markets and answers with a
-//! snapshot of their open requests before any live events.
+//! snapshot of their open requests before any live events. The basket stream
+//! takes no handshake and opens with a snapshot of every open basket request.
 //!
 //! Tickets are single-use and short-lived, so reconnecting means minting a
-//! fresh ticket; [`crate::Client::user_stream`] and
-//! [`crate::Client::rfq_stream`] do both in one call.
+//! fresh ticket; [`crate::Client::user_stream`],
+//! [`crate::Client::rfq_stream`] and [`crate::Client::basket_stream`] do both
+//! in one call.
 
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -16,7 +18,8 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 use crate::types::{
-    AssetId, BookIdentifier, MatchId, PublicQuoteRequest, Quote, QuoteId, RequestId, UserId, Venue,
+    AssetId, BasketMatch, BasketQuote, BasketRequest, BookIdentifier, MatchId, PublicQuoteRequest,
+    Quote, QuoteId, RequestId, UserId, Venue,
 };
 use crate::{Error, Result};
 
@@ -60,6 +63,9 @@ pub enum WsEvent {
     RfqOffer(Quote),
     #[serde(rename = "RFQMatch")]
     RfqMatch(RfqMatch),
+    BasketRequest(BasketRequest),
+    BasketQuote(BasketQuote),
+    BasketMatch(BasketMatch),
     TradeMatch(serde_json::Value),
     PriceLevelUpdate(serde_json::Value),
 }
@@ -132,6 +138,34 @@ impl RfqSubscription {
     }
 }
 
+/// A basket subscription: the open basket requests at subscribe time plus
+/// the live stream of events from that point on. Events may overlap the
+/// snapshot; sequencing them is the consumer's job.
+#[derive(Debug)]
+pub struct BasketSubscription {
+    pub snapshot: Vec<BasketRequest>,
+    pub events: EventStream,
+}
+
+impl BasketSubscription {
+    /// The next open basket request: the snapshot entries first, oldest
+    /// first, then live `BasketRequest` events. Other event kinds are
+    /// skipped. Drains [`Self::snapshot`] as it goes.
+    pub async fn next_request(&mut self) -> Option<Result<BasketRequest>> {
+        if !self.snapshot.is_empty() {
+            return Some(Ok(self.snapshot.remove(0)));
+        }
+
+        loop {
+            match self.events.next_event().await? {
+                Ok(WsEvent::BasketRequest(request)) => return Some(Ok(request)),
+                Ok(_) => continue,
+                Err(error) => return Some(Err(error)),
+            }
+        }
+    }
+}
+
 /// Connect the user event stream at `{ws_url}/ws/user`.
 pub async fn connect_user(ws_url: &str, ticket: &str) -> Result<EventStream> {
     let (inner, _) = connect_async(format!("{ws_url}/ws/user?ticket={ticket}")).await?;
@@ -150,7 +184,31 @@ pub async fn connect_rfq(
     let handshake = serde_json::to_string(&MarketHandshake { markets }).map_err(Error::Encode)?;
     inner.send(Message::Text(handshake.into())).await?;
 
-    let snapshot = loop {
+    let snapshot = read_snapshot(&mut inner).await?;
+
+    Ok(RfqSubscription {
+        snapshot,
+        events: EventStream { inner },
+    })
+}
+
+/// Connect the basket stream at `{ws_url}/ws/basket`.
+pub async fn connect_basket(ws_url: &str, ticket: &str) -> Result<BasketSubscription> {
+    let (mut inner, _) = connect_async(format!("{ws_url}/ws/basket?ticket={ticket}")).await?;
+
+    let snapshot = read_snapshot(&mut inner).await?;
+
+    Ok(BasketSubscription {
+        snapshot,
+        events: EventStream { inner },
+    })
+}
+
+/// The snapshot a subscription opens with.
+async fn read_snapshot<T: serde::de::DeserializeOwned>(
+    inner: &mut WebSocketStream<MaybeTlsStream<TcpStream>>,
+) -> Result<T> {
+    loop {
         let frame = match inner.next().await {
             Some(frame) => frame?,
             None => return Err(Error::WsHandshake("connection closed".to_owned())),
@@ -160,20 +218,15 @@ pub async fn connect_rfq(
             Message::Text(text) => {
                 // A rejected handshake answers with a plain text reason in
                 // place of the snapshot array.
-                match serde_json::from_str(text.as_str()) {
-                    Ok(snapshot) => break snapshot,
-                    Err(_) => return Err(Error::WsHandshake(text.as_str().to_owned())),
-                }
+                return match serde_json::from_str(text.as_str()) {
+                    Ok(snapshot) => Ok(snapshot),
+                    Err(_) => Err(Error::WsHandshake(text.as_str().to_owned())),
+                };
             }
             Message::Close(_) => return Err(Error::WsHandshake("connection closed".to_owned())),
             _ => continue,
         }
-    };
-
-    Ok(RfqSubscription {
-        snapshot,
-        events: EventStream { inner },
-    })
+    }
 }
 
 #[cfg(test)]

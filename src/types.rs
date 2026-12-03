@@ -242,13 +242,17 @@ pub struct CreateDepositAddressRequest {
 #[derive(Debug, Clone, Deserialize)]
 pub struct DepositAddress {
     pub chain: Chain,
-    pub address: B256,
+    /// In the chain's own text form: EIP-55 checksummed hex on EVM chains,
+    /// base58 on Solana.
+    pub address: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct DepositAddressRecord {
     pub chain: Chain,
-    pub address: B256,
+    /// In the chain's own text form: EIP-55 checksummed hex on EVM chains,
+    /// base58 on Solana.
+    pub address: String,
     pub nonce: i64,
     pub current: bool,
     pub created_at: DateTime<Utc>,
@@ -313,6 +317,9 @@ pub enum LedgerReason {
     Release,
     Trade,
     Fee,
+    Margin,
+    Split,
+    Merge,
 }
 
 /// One row of the append-only balance journal, newest first.
@@ -352,7 +359,7 @@ pub enum WithdrawAsset {
         venue: Venue,
         asset_id: AssetId,
     },
-    #[serde(rename = "u_s_d_c")]
+    #[serde(rename = "usdc")]
     Usdc {
         chain: Chain,
     },
@@ -366,14 +373,44 @@ pub struct WithdrawRequest {
     pub client_withdrawal_id: Uuid,
 }
 
+/// Where a withdrawal stands. A new market-asset withdrawal starts `Queued`
+/// and a new USDC withdrawal `AwaitingFunding`. Replaying a
+/// `client_withdrawal_id` reports the original withdrawal's current status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum WithdrawStatus {
     Queued,
+    Pending,
+    Confirmed,
+    Failed,
+    AwaitingFunding,
+    PendingPayout,
+    Completed,
+    NeedsReview,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct WithdrawResponse {
+    /// Globally unique. A replayed `client_withdrawal_id` returns the
+    /// original id.
+    pub withdrawal_id: Uuid,
     pub status: WithdrawStatus,
+}
+
+/// A split of USDC into a market's two outcome tokens, or a merge of the two
+/// back into USDC.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct ConversionRequest {
+    pub venue: Venue,
+    pub condition_id: B256,
+    /// USDC to split, or the amount of each outcome token to merge. One USDC
+    /// is one of each token.
+    pub amount: U256,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct ConversionResponse {
+    /// Globally unique. The ledger entries of the conversion reference it.
+    pub conversion_id: Uuid,
 }
 
 // RFQ
@@ -494,6 +531,63 @@ pub struct UserRfqMatch {
     pub created_at: DateTime<Utc>,
 }
 
+/// One token of a basket. `side` is the requester's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BasketLeg {
+    pub venue_id: Venue,
+    pub asset_id: AssetId,
+    pub amount: U256,
+    pub side: Side,
+}
+
+/// A basket request as disclosed to quoters: several tokens filled all or
+/// nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BasketRequest {
+    pub request_id: RequestId,
+    /// Sorted by token.
+    pub legs: Vec<BasketLeg>,
+    pub expires_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct QuoteBasketBody<'a> {
+    pub request_id: RequestId,
+    /// One per leg, in the request's leg order. Scaled by [`SCALE_FACTOR`].
+    pub prices: &'a [u64],
+}
+
+/// A price for every leg of a basket request, sent to the requester.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct BasketQuote {
+    pub quote_id: QuoteId,
+    pub request_id: RequestId,
+    pub requester_id: UserId,
+    /// One per leg, in the request's leg order. Scaled by [`SCALE_FACTOR`].
+    pub prices: Vec<u64>,
+    /// The portfolio's advance once the quote is accepted. Zero without a
+    /// portfolio.
+    pub advance: U256,
+    /// USDC the requester pays on accept. At most one of `paid` and
+    /// `received` is non-zero.
+    pub paid: U256,
+    /// USDC the requester receives on accept.
+    pub received: U256,
+    pub expires_at: DateTime<Utc>,
+}
+
+/// An accepted basket quote, sent to both sides.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct BasketMatch {
+    pub quote_id: QuoteId,
+    pub request_id: RequestId,
+    pub requester_id: UserId,
+    pub quoter_id: UserId,
+    pub legs: Vec<BasketLeg>,
+    /// One per leg. Scaled by [`SCALE_FACTOR`].
+    pub prices: Vec<u64>,
+}
+
 /// A venue and asset pair identifying a single market.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct BookIdentifier {
@@ -527,7 +621,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_string(&usdc).unwrap(),
-            r#"{"withdraw_asset_type":"u_s_d_c","chain":"Polygon"}"#
+            r#"{"withdraw_asset_type":"usdc","chain":"Polygon"}"#
         );
 
         let asset = WithdrawAsset::Asset {
@@ -583,5 +677,49 @@ mod tests {
         let request: PublicQuoteRequest = serde_json::from_str(json).unwrap();
         assert_eq!(request.user_id, None);
         assert_eq!(request.amount, U256::from(100u64));
+    }
+
+    #[test]
+    fn deposit_addresses_decode_in_each_chain_text_form() {
+        let response: GetDepositAddressesResponse = serde_json::from_str(
+            r#"{"addresses":[
+                {"chain":"Polygon","address":"0x52908400098527886E0F7030069857D2E4169EE7","nonce":1,"current":true,"created_at":"2026-08-25T12:00:00Z"},
+                {"chain":"Solana","address":"4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T","nonce":0,"current":true,"created_at":"2026-08-25T12:00:00Z"}
+            ]}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            response.addresses[0].address,
+            "0x52908400098527886E0F7030069857D2E4169EE7"
+        );
+        assert_eq!(
+            response.addresses[1].address,
+            "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T"
+        );
+
+        let created: DepositAddress = serde_json::from_str(
+            r#"{"chain":"Base","address":"0x52908400098527886E0F7030069857D2E4169EE7"}"#,
+        )
+        .unwrap();
+
+        assert_eq!(created.chain, Chain::Base);
+    }
+
+    #[test]
+    fn withdraw_responses_decode_for_both_asset_kinds() {
+        let asset: WithdrawResponse = serde_json::from_str(
+            r#"{"withdrawal_id":"6f1c2f0e-7a53-4b7f-9d0e-3f1f5a2b9c11","status":"Queued"}"#,
+        )
+        .unwrap();
+
+        assert_eq!(asset.status, WithdrawStatus::Queued);
+
+        let usdc: WithdrawResponse = serde_json::from_str(
+            r#"{"withdrawal_id":"6f1c2f0e-7a53-4b7f-9d0e-3f1f5a2b9c11","status":"AwaitingFunding"}"#,
+        )
+        .unwrap();
+
+        assert_eq!(usdc.status, WithdrawStatus::AwaitingFunding);
     }
 }

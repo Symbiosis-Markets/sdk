@@ -7,11 +7,12 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::types::{
-    ApiKeySummary, AssetId, AuditEvent, BalanceResponse, Chain, CreateApiKeyRequest,
-    CreateApiKeyResponse, CreateDepositAddressRequest, CreateQuoteBody, DepositAddress,
-    ErrorResponse, GetDepositAddressesResponse, GetQuotesByRequestResponse, LedgerEntry,
-    LedgerQuery, LoginRequest, LoginResponse, OfferQuoteResponse, Page, PublicQuoteRequest,
-    QuoteId, RequestId, RequestQuoteBody, RequestQuoteResponse, SignupRequest, SignupResponse,
+    ApiKeySummary, AssetId, AuditEvent, B256, BalanceResponse, Chain, ConversionRequest,
+    ConversionResponse, CreateApiKeyRequest, CreateApiKeyResponse, CreateDepositAddressRequest,
+    CreateQuoteBody, DepositAddress, ErrorResponse, GetDepositAddressesResponse,
+    GetQuotesByRequestResponse, LedgerEntry, LedgerQuery, LoginRequest, LoginResponse,
+    OfferQuoteResponse, Page, PublicQuoteRequest, QuoteBasketBody, QuoteId, RequestId,
+    RequestQuoteBody, RequestQuoteResponse, SignupRequest, SignupResponse, U256,
     UsdcBalanceResponse, UserQuote, UserRfqMatch, Venue, VenueBalance, WithdrawRequest,
     WithdrawResponse, WsTicketResponse,
 };
@@ -284,6 +285,42 @@ impl Client {
             .await
     }
 
+    /// Split `amount` USDC into `amount` of each outcome token of a market.
+    /// Balances move as soon as the call returns. Requires the `trade` scope.
+    pub async fn split(
+        &self,
+        venue: Venue,
+        condition_id: B256,
+        amount: U256,
+    ) -> Result<ConversionResponse> {
+        let body = ConversionRequest {
+            venue,
+            condition_id,
+            amount,
+        };
+
+        self.request(Method::POST, "/custody/split", Some(&body), true)
+            .await
+    }
+
+    /// Merge `amount` of each outcome token of a market into `amount` USDC.
+    /// Balances move as soon as the call returns. Requires the `trade` scope.
+    pub async fn merge(
+        &self,
+        venue: Venue,
+        condition_id: B256,
+        amount: U256,
+    ) -> Result<ConversionResponse> {
+        let body = ConversionRequest {
+            venue,
+            condition_id,
+            amount,
+        };
+
+        self.request(Method::POST, "/custody/merge", Some(&body), true)
+            .await
+    }
+
     /// The user's balance in one market. Reserved amounts are reported as
     /// `pending_balance`.
     pub async fn get_balance(&self, venue: Venue, asset_id: AssetId) -> Result<BalanceResponse> {
@@ -468,10 +505,23 @@ impl Client {
             .await
     }
 
+    /// Quote an open basket request with one price per leg, in the request's
+    /// leg order. Prices are scaled by [`crate::types::SCALE_FACTOR`].
+    pub async fn quote_basket(
+        &self,
+        request_id: RequestId,
+        prices: &[u64],
+    ) -> Result<OfferQuoteResponse> {
+        let body = QuoteBasketBody { request_id, prices };
+
+        self.request(Method::POST, "/rfq/basket/quote", Some(&body), true)
+            .await
+    }
+
     // Websockets
 
     /// Connect the user event stream: quotes on the user's requests, RFQ
-    /// matches, and trade events. Mints a fresh ticket per call.
+    /// and basket matches, and trade events. Mints a fresh ticket per call.
     #[cfg(feature = "ws")]
     pub async fn user_stream(&self) -> Result<crate::ws::EventStream> {
         let ws_url = self.ws_url.as_deref().ok_or(Error::MissingWsUrl)?;
@@ -492,6 +542,16 @@ impl Client {
         let ticket = self.ws_ticket().await?.ticket;
 
         crate::ws::connect_rfq(ws_url, &ticket, markets).await
+    }
+
+    /// Subscribe to every basket request. Returns the open-request snapshot
+    /// together with the live event stream. Mints a fresh ticket per call.
+    #[cfg(feature = "ws")]
+    pub async fn basket_stream(&self) -> Result<crate::ws::BasketSubscription> {
+        let ws_url = self.ws_url.as_deref().ok_or(Error::MissingWsUrl)?;
+        let ticket = self.ws_ticket().await?.ticket;
+
+        crate::ws::connect_basket(ws_url, &ticket).await
     }
 
     /// The user stream with automatic reconnection: when the connection
@@ -669,8 +729,9 @@ impl ReconnectingUserStream {
     }
 }
 
-/// A path with a growing query string. Values are hex ids, enum names,
-/// cursors, and numbers, none of which need percent-encoding.
+/// A path with a growing query string. Values are percent-encoded, so the
+/// string signed is the string sent: a raw `+`, as in an RFC 3339 offset,
+/// would reach the server as a space.
 struct QueryString {
     path: String,
     sep: char,
@@ -688,7 +749,18 @@ impl QueryString {
         self.path.push(self.sep);
         self.path.push_str(key);
         self.path.push('=');
-        self.path.push_str(value);
+
+        for byte in value.bytes() {
+            let unreserved =
+                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~');
+
+            if unreserved {
+                self.path.push(char::from(byte));
+            } else {
+                self.path.push_str(&format!("%{byte:02X}"));
+            }
+        }
+
         self.sep = '&';
     }
 
@@ -743,6 +815,27 @@ mod tests {
         let api_key = format!("{:?}", Credential::api_key("key-id", "super-secret"));
         assert!(api_key.contains("key-id"));
         assert!(!api_key.contains("super-secret"));
+    }
+
+    #[test]
+    fn query_values_are_percent_encoded() {
+        let mut query = QueryString::new("/custody/get-ledger");
+        query.push("from", "2026-12-02T10:00:00.5+00:00");
+        query.push("asset_ids", "0xab,0xcd");
+        query.push("limit", "100");
+
+        assert_eq!(
+            query.path,
+            "/custody/get-ledger?from=2026-12-02T10%3A00%3A00.5%2B00%3A00&asset_ids=0xab%2C0xcd&limit=100"
+        );
+
+        // The URL parser leaves the encoded query alone, so what is signed
+        // is what goes on the wire.
+        let url = reqwest::Url::parse(&format!("https://api.example.com{}", query.path)).unwrap();
+        assert_eq!(
+            format!("{}?{}", url.path(), url.query().unwrap()),
+            query.path
+        );
     }
 
     #[test]
