@@ -85,7 +85,9 @@ let rfq_match = client
 The granular methods — `request_quote`, `get_quotes`, `create_quote`,
 `accept_quote`, `cancel_request` — cover the same flow piece by piece.
 Quoters withdraw or reprice an open quote with `cancel_quote` and
-`replace_quote`.
+`replace_quote`. A quoter that does not hold the tokens it sells quotes with
+`create_quote_naked` and `quote_basket_naked`: the tokens are split out of
+its USDC when the quote is accepted.
 
 Prices are integers scaled by 1e6 (`types::SCALE_FACTOR`), amounts are `U256`
 in the same scale, and fees are basis points over `types::BPS_SCALE`. The
