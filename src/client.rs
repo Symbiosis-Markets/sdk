@@ -480,6 +480,23 @@ impl Client {
             .await
     }
 
+    /// Quote an open request to buy without holding the tokens it buys. They
+    /// are split out of USDC if the quote is accepted, which leaves the
+    /// quoter the market's other token. Reserves the USDC the split takes
+    /// beyond what the sale pays. A request to sell is quoted as
+    /// [`Client::create_quote`] quotes it. `price` is scaled by
+    /// [`crate::types::SCALE_FACTOR`].
+    pub async fn create_quote_naked(
+        &self,
+        request_id: RequestId,
+        price: u64,
+    ) -> Result<OfferQuoteResponse> {
+        let body = CreateQuoteBody { request_id, price };
+
+        self.request(Method::POST, "/rfq/quote/naked", Some(&body), true)
+            .await
+    }
+
     /// Cancel one of the user's open quotes, releasing its reservation.
     pub async fn cancel_quote(&self, offer_id: QuoteId) -> Result<()> {
         let body = serde_json::json!({ "offer_id": offer_id });
@@ -515,6 +532,22 @@ impl Client {
         let body = QuoteBasketBody { request_id, prices };
 
         self.request(Method::POST, "/rfq/basket/quote", Some(&body), true)
+            .await
+    }
+
+    /// Quote an open basket request without holding the tokens its requester
+    /// buys. They are split out of USDC if the quote is accepted, one split
+    /// per market. Reserves the USDC the splits and the legs the quoter buys
+    /// cost beyond what its sales pay. Prices are as in
+    /// [`Client::quote_basket`].
+    pub async fn quote_basket_naked(
+        &self,
+        request_id: RequestId,
+        prices: &[u64],
+    ) -> Result<OfferQuoteResponse> {
+        let body = QuoteBasketBody { request_id, prices };
+
+        self.request(Method::POST, "/rfq/basket/quote/naked", Some(&body), true)
             .await
     }
 
