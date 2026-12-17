@@ -37,3 +37,7 @@ required-features = ["ws"]
 [[example]]
 name = "market_maker"
 required-features = ["ws"]
+
+[[example]]
+name = "margin"
+required-features = ["ws"]
