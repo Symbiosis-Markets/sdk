@@ -53,21 +53,56 @@ pub struct RfqRequestSnapshot {
 ///
 /// Trade and orderbook events are passed through undecoded until those
 /// endpoints stabilize.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "event_kind", content = "event")]
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum WsEvent {
-    #[serde(rename = "RFQRequest")]
     RfqRequest(PublicQuoteRequest),
-    #[serde(rename = "RFQOffer")]
     RfqOffer(Quote),
-    #[serde(rename = "RFQMatch")]
     RfqMatch(RfqMatch),
     BasketRequest(BasketRequest),
     BasketQuote(BasketQuote),
     BasketMatch(BasketMatch),
     TradeMatch(serde_json::Value),
     PriceLevelUpdate(serde_json::Value),
+    /// An event kind this version of the SDK does not know.
+    Unknown {
+        kind: String,
+        event: serde_json::Value,
+    },
+}
+
+impl<'de> Deserialize<'de> for WsEvent {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Frame {
+            event_kind: String,
+            #[serde(default)]
+            event: serde_json::Value,
+        }
+
+        fn decode<T: serde::de::DeserializeOwned, E: serde::de::Error>(
+            event: serde_json::Value,
+        ) -> Result<T, E> {
+            serde_json::from_value(event).map_err(E::custom)
+        }
+
+        let Frame { event_kind, event } = Frame::deserialize(deserializer)?;
+
+        Ok(match event_kind.as_str() {
+            "RFQRequest" => WsEvent::RfqRequest(decode(event)?),
+            "RFQOffer" => WsEvent::RfqOffer(decode(event)?),
+            "RFQMatch" => WsEvent::RfqMatch(decode(event)?),
+            "BasketRequest" => WsEvent::BasketRequest(decode(event)?),
+            "BasketQuote" => WsEvent::BasketQuote(decode(event)?),
+            "BasketMatch" => WsEvent::BasketMatch(decode(event)?),
+            "TradeMatch" => WsEvent::TradeMatch(event),
+            "PriceLevelUpdate" => WsEvent::PriceLevelUpdate(event),
+            _ => WsEvent::Unknown {
+                kind: event_kind,
+                event,
+            },
+        })
+    }
 }
 
 /// A live event stream over a websocket connection.
