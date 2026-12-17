@@ -1,8 +1,8 @@
 //! Rust client for the Symbiosis REST and websocket APIs.
 //!
 //! The [`Client`] covers the full REST surface: accounts, API keys, custody,
-//! and RFQ trading. With the `ws` feature (on by default) it also connects the
-//! user and RFQ event streams.
+//! RFQ and basket trading, and the margin account. With the `ws` feature (on
+//! by default) it also connects the user, RFQ and basket event streams.
 //!
 //! # Authentication
 //!

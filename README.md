@@ -94,12 +94,90 @@ in the same scale, and fees are basis points over `types::BPS_SCALE`. The
 helpers `types::usdc`, `types::shares`, and `types::price_cents` build
 correctly scaled values from whole units.
 
+## Baskets
+
+A basket trades several tokens at once. A quoter prices every leg, and the
+whole basket fills or none of it does:
+
+```rust,no_run
+# async fn run() -> Result<(), symbiosis_sdk::Error> {
+use std::time::Duration;
+
+use symbiosis_sdk::Client;
+use symbiosis_sdk::types::{AssetId, B256, BasketLeg, RequestBasketBody, Side, Venue, shares};
+
+let client = Client::from_env()?;
+
+let body = RequestBasketBody::new(vec![
+    BasketLeg::new(Venue::Polymarket, AssetId(B256::repeat_byte(1)), Side::Bid, shares(80)),
+    BasketLeg::new(Venue::Polymarket, AssetId(B256::repeat_byte(2)), Side::Bid, shares(60)),
+])
+.margin();
+let (quote, accepted) = client
+    .request_basket_and_accept_first(&body, Duration::from_secs(30))
+    .await?;
+# Ok(())
+# }
+```
+
+`.margin()` trades the basket into your margin account. Without it, the
+basket trades against your balances. The granular methods are
+`request_basket`, `get_basket_quotes`, `accept_basket`, `cancel_basket`, and
+`get_basket_requests` for your request history. Quoters answer with
+`quote_basket`, one price per leg.
+
+## Margin
+
+Margin lets you hold positions for less. It covers the least your tokens can
+pay in any outcome (`guaranteed_payout`), and you pay the rest. What it covers
+right now is the `advance`. You have one margin account, and it opens the
+first time you use it.
+
+```rust,no_run
+# async fn run() -> Result<(), symbiosis_sdk::Error> {
+use symbiosis_sdk::Client;
+use symbiosis_sdk::types::{AssetId, B256, TokenHolding, Venue, shares};
+
+let client = Client::from_env()?;
+
+let tokens = [TokenHolding::new(
+    Venue::Polymarket,
+    AssetId(B256::ZERO),
+    shares(80),
+)];
+
+// Nothing moves: this is what margin would cover.
+let value = client.value_holdings(&tokens).await?;
+
+// Move tokens from your balance into margin.
+let cash = client.add_margin_tokens(&tokens).await?;
+
+let account = client.get_margin_account().await?;
+# Ok(())
+# }
+```
+
+| Method | Does |
+| ------ | ---- |
+| `get_margin_account` | Shows your holdings, advance, and guaranteed payout |
+| `add_margin_tokens` | Moves tokens from your balance into margin |
+| `remove_margin_tokens` | Moves tokens from margin back to your balance |
+| `refresh_margin_account` | Resets the advance to the current guaranteed payout |
+| `value_holdings` | Gives the guaranteed payout of a set of tokens |
+| `suggest_basket` | Picks the tokens margin covers the most of |
+| `get_margin_markets` | Shows each token's market and the markets related to it |
+| `get_resolved_positions` | Lists your tokens in resolved markets, with what they pay |
+| `redeem_market` | Redeems your balance's tokens of a resolved market |
+
+Calls that change the account return the USDC your balance paid or received,
+as `paid` or `received`. One of them is always zero.
+
 ## Websocket streams
 
 With a `ws_url` configured, the client mints tickets and connects in one
-call. The user stream carries quotes on your requests, RFQ matches, and
-trade events; the RFQ stream carries the public request flow for subscribed
-markets, opening with a snapshot of their open requests:
+call. The user stream carries quotes on your requests, RFQ and basket
+matches, and trade events; the RFQ stream carries the public request flow for
+subscribed markets, opening with a snapshot of their open requests:
 
 ```rust,no_run
 # async fn run() -> Result<(), symbiosis_sdk::Error> {
@@ -125,6 +203,7 @@ while let Some(request) = subscription.next_request().await {
 Tickets are short-lived and single-use. `user_stream_reconnecting` wraps the
 user stream with automatic reconnection; for an RFQ stream, reconnect by
 calling `rfq_stream` again (a fresh subscription re-delivers the snapshot).
+`basket_stream` carries every open basket request the same way.
 
 ## Examples
 
@@ -136,6 +215,8 @@ Runnable flows live in [examples/](examples/):
   USDC withdrawal.
 - [rfq.rs](examples/rfq.rs) — the taker side end to end: request a quote,
   watch the user stream, accept the first offer.
+- [margin.rs](examples/margin.rs) — check what margin covers, then trade a
+  basket into the margin account.
 - [market_maker.rs](examples/market_maker.rs) — the maker side: stream a
   market's RFQ flow and quote every request.
 - [market_data.rs](examples/market_data.rs) — list open requests over plain
