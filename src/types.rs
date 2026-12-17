@@ -318,6 +318,7 @@ pub enum LedgerReason {
     Trade,
     Fee,
     Margin,
+    Redemption,
     Split,
     Merge,
 }
@@ -565,13 +566,18 @@ pub struct BasketQuote {
     pub requester_id: UserId,
     /// One per leg, in the request's leg order. Scaled by [`SCALE_FACTOR`].
     pub prices: Vec<u64>,
-    /// The portfolio's advance once the quote is accepted. Zero without a
-    /// portfolio.
+    /// The margin account's advance once the quote is accepted. Zero for a
+    /// basket outside it.
     pub advance: U256,
-    /// USDC the requester pays on accept. At most one of `paid` and
-    /// `received` is non-zero.
+    /// The taker fee rate, fixed when the quote was created. Only the
+    /// requester pays it.
+    pub fee_bps: u16,
+    /// The taker fee in USDC, charged on the basket's net USDC.
+    pub fee: U256,
+    /// USDC the requester pays on accept, fee included. At most one of
+    /// `paid` and `received` is non-zero.
     pub paid: U256,
-    /// USDC the requester receives on accept.
+    /// USDC the requester receives on accept, after the fee.
     pub received: U256,
     pub expires_at: DateTime<Utc>,
 }
@@ -586,6 +592,8 @@ pub struct BasketMatch {
     pub legs: Vec<BasketLeg>,
     /// One per leg. Scaled by [`SCALE_FACTOR`].
     pub prices: Vec<u64>,
+    /// The taker fee rate of the accepted quote.
+    pub fee_bps: u16,
 }
 
 /// A venue and asset pair identifying a single market.
