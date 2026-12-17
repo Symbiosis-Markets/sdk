@@ -541,6 +541,102 @@ pub struct BasketLeg {
     pub side: Side,
 }
 
+impl BasketLeg {
+    pub fn new(venue: Venue, asset_id: AssetId, side: Side, amount: U256) -> Self {
+        Self {
+            venue_id: venue,
+            asset_id,
+            amount,
+            side,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RequestBasketBody {
+    /// Whether the basket trades into the margin account. Otherwise it
+    /// trades against balances.
+    pub margin: bool,
+    /// 1 to 32 legs, each a different token.
+    pub legs: Vec<BasketLeg>,
+}
+
+impl RequestBasketBody {
+    /// A basket request that trades against balances.
+    pub fn new(legs: Vec<BasketLeg>) -> Self {
+        Self {
+            margin: false,
+            legs,
+        }
+    }
+
+    /// Trade into the margin account.
+    pub fn margin(mut self) -> Self {
+        self.margin = true;
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum QuoteRequestStatus {
+    Open,
+    Matched,
+    Cancelled,
+}
+
+/// One of the user's basket requests.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct UserBasketRequest {
+    pub request_id: RequestId,
+    /// Whether it trades into the margin account.
+    pub margin: bool,
+    /// Sorted by token.
+    pub legs: Vec<BasketLeg>,
+    pub status: QuoteRequestStatus,
+    pub created_at: DateTime<Utc>,
+    /// An open request takes no quotes after this.
+    pub expires_at: DateTime<Utc>,
+    /// Quotes received, in any status.
+    pub quotes: u64,
+    pub first_quote_at: Option<DateTime<Utc>>,
+    pub last_quote_at: Option<DateTime<Utc>>,
+    /// The newest quote's prices, one per leg. Scaled by [`SCALE_FACTOR`].
+    pub last_prices: Option<Vec<u64>>,
+    /// The accepted quote. Present once matched.
+    pub fill: Option<BasketFill>,
+}
+
+/// The accepted quote on a basket request and what it moved.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct BasketFill {
+    pub quote_id: QuoteId,
+    /// One per leg, in the request's leg order. Scaled by [`SCALE_FACTOR`].
+    pub prices: Vec<u64>,
+    /// The taker fee the requester was charged.
+    pub fee: U256,
+    /// USDC the requester paid, fee included. At most one of `paid` and
+    /// `received` is non-zero.
+    pub paid: U256,
+    /// USDC the requester received, after the fee.
+    pub received: U256,
+    pub filled_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct GetBasketQuotesResponse {
+    pub quotes: Vec<BasketQuote>,
+}
+
+/// USDC between the requester's balance and the basket. At most one of
+/// `paid` and `received` is non-zero, and both have the fee taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct AcceptBasketResponse {
+    pub paid: U256,
+    pub received: U256,
+    /// The taker fee charged to the requester.
+    pub fee: U256,
+}
+
 /// A basket request as disclosed to quoters: several tokens filled all or
 /// nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

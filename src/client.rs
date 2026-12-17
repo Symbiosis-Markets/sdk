@@ -6,15 +6,17 @@ use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+#[cfg(feature = "ws")]
+use crate::types::BasketQuote;
 use crate::types::{
-    ApiKeySummary, AssetId, AuditEvent, B256, BalanceResponse, Chain, ConversionRequest,
-    ConversionResponse, CreateApiKeyRequest, CreateApiKeyResponse, CreateDepositAddressRequest,
-    CreateQuoteBody, DepositAddress, ErrorResponse, GetDepositAddressesResponse,
-    GetQuotesByRequestResponse, LedgerEntry, LedgerQuery, LoginRequest, LoginResponse,
-    OfferQuoteResponse, Page, PublicQuoteRequest, QuoteBasketBody, QuoteId, RequestId,
-    RequestQuoteBody, RequestQuoteResponse, SignupRequest, SignupResponse, U256,
-    UsdcBalanceResponse, UserQuote, UserRfqMatch, Venue, VenueBalance, WithdrawRequest,
-    WithdrawResponse, WsTicketResponse,
+    AcceptBasketResponse, ApiKeySummary, AssetId, AuditEvent, B256, BalanceResponse, Chain,
+    ConversionRequest, ConversionResponse, CreateApiKeyRequest, CreateApiKeyResponse,
+    CreateDepositAddressRequest, CreateQuoteBody, DepositAddress, ErrorResponse,
+    GetBasketQuotesResponse, GetDepositAddressesResponse, GetQuotesByRequestResponse, LedgerEntry,
+    LedgerQuery, LoginRequest, LoginResponse, OfferQuoteResponse, Page, PublicQuoteRequest,
+    QuoteBasketBody, QuoteId, RequestBasketBody, RequestId, RequestQuoteBody, RequestQuoteResponse,
+    SignupRequest, SignupResponse, U256, UsdcBalanceResponse, UserBasketRequest, UserQuote,
+    UserRfqMatch, Venue, VenueBalance, WithdrawRequest, WithdrawResponse, WsTicketResponse,
 };
 use crate::{Error, Result};
 
@@ -522,6 +524,52 @@ impl Client {
             .await
     }
 
+    /// Create a basket request: several tokens filled all or nothing. With
+    /// [`RequestBasketBody::margin`] it trades into the margin account.
+    pub async fn request_basket(&self, body: &RequestBasketBody) -> Result<RequestQuoteResponse> {
+        self.request(Method::POST, "/rfq/basket/request", Some(body), true)
+            .await
+    }
+
+    /// One page of the user's basket requests in any status, newest first.
+    pub async fn get_basket_requests(
+        &self,
+        last_cursor: Option<&str>,
+        limit: Option<u32>,
+    ) -> Result<Page<UserBasketRequest>> {
+        let mut query = QueryString::new("/rfq/basket/requests");
+        query.push_page(last_cursor, limit);
+
+        self.request(Method::GET, &query.path, None::<&()>, true)
+            .await
+    }
+
+    /// Cancel one of the user's open basket requests.
+    pub async fn cancel_basket(&self, request_id: RequestId) -> Result<()> {
+        let body = serde_json::json!({ "request_id": request_id });
+
+        self.request_empty(Method::POST, "/rfq/basket/cancel", Some(&body))
+            .await
+    }
+
+    /// Get the open quotes for one of the user's basket requests.
+    pub async fn get_basket_quotes(
+        &self,
+        request_id: RequestId,
+    ) -> Result<GetBasketQuotesResponse> {
+        let path = format!("/rfq/basket/quote?request_id={request_id}");
+
+        self.request(Method::GET, &path, None::<&()>, true).await
+    }
+
+    /// Accept a basket quote. Every leg settles at once.
+    pub async fn accept_basket(&self, quote_id: QuoteId) -> Result<AcceptBasketResponse> {
+        let body = serde_json::json!({ "quote_id": quote_id });
+
+        self.request(Method::POST, "/rfq/basket/accept", Some(&body), true)
+            .await
+    }
+
     /// Quote an open basket request with one price per leg, in the request's
     /// leg order. Prices are scaled by [`crate::types::SCALE_FACTOR`].
     pub async fn quote_basket(
@@ -626,6 +674,41 @@ impl Client {
                         return Ok(rfq_match);
                     }
                     _ => {}
+                }
+            }
+
+            Err(Error::StreamClosed)
+        };
+
+        tokio::time::timeout(timeout, flow)
+            .await
+            .map_err(|_| Error::Timeout)?
+    }
+
+    /// The whole basket flow in one call: request a basket, accept the first
+    /// quote to arrive on the user stream, and return it with what accepting
+    /// it moved. Fails with [`Error::Timeout`] if no quote arrives within
+    /// `timeout`.
+    #[cfg(feature = "ws")]
+    pub async fn request_basket_and_accept_first(
+        &self,
+        body: &RequestBasketBody,
+        timeout: Duration,
+    ) -> Result<(BasketQuote, AcceptBasketResponse)> {
+        use crate::ws::WsEvent;
+
+        // Connect before requesting so no quote can slip past.
+        let mut stream = self.user_stream().await?;
+        let request_id = self.request_basket(body).await?.request_id;
+
+        let flow = async {
+            while let Some(event) = stream.next_event().await {
+                if let WsEvent::BasketQuote(quote) = event?
+                    && quote.request_id == request_id
+                {
+                    let accepted = self.accept_basket(quote.quote_id).await?;
+
+                    return Ok((quote, accepted));
                 }
             }
 
