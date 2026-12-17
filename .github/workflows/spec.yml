@@ -1,0 +1,17 @@
+name: spec
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+jobs:
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: curl -fsSL https://docs.symbiosis.markets/openapi.yaml -o openapi.yaml
+      - run: python3 scripts/check_spec.py openapi.yaml src/client.rs

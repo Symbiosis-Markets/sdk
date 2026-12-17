@@ -5,6 +5,7 @@ use reqwest::Method;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use uuid::Uuid;
 
 #[cfg(feature = "ws")]
 use crate::types::BasketQuote;
@@ -18,8 +19,8 @@ use crate::types::{
     PublicQuoteRequest, QuoteBasketBody, QuoteId, RequestBasketBody, RequestId, RequestQuoteBody,
     RequestQuoteResponse, SignupRequest, SignupResponse, SuggestBasketResponse, TokenHolding,
     TokensBody, U256, UsdcBalanceResponse, UserBasketRequest, UserQuote, UserRfqMatch,
-    ValueHoldingsResponse, Venue, VenueBalance, WithdrawRequest, WithdrawResponse,
-    WsTicketResponse,
+    ValueHoldingsResponse, Venue, VenueBalance, WhoamiResponse, WithdrawRequest, WithdrawResponse,
+    WithdrawalRecord, WsTicketResponse,
 };
 use crate::{Error, Result};
 
@@ -221,6 +222,12 @@ impl Client {
             .await
     }
 
+    /// The account and credential behind the client's requests.
+    pub async fn whoami(&self) -> Result<WhoamiResponse> {
+        self.request(Method::GET, "/auth/whoami", None::<&()>, true)
+            .await
+    }
+
     /// List the user's API keys. Requires a session credential.
     pub async fn list_api_keys(&self) -> Result<Vec<ApiKeySummary>> {
         self.request(Method::GET, "/auth/api-keys", None::<&()>, true)
@@ -287,6 +294,24 @@ impl Client {
     /// scope.
     pub async fn withdraw(&self, body: &WithdrawRequest) -> Result<WithdrawResponse> {
         self.request(Method::POST, "/custody/withdraw", Some(body), true)
+            .await
+    }
+
+    /// One page of the user's withdrawals, newest first, optionally only
+    /// `withdrawal_id`.
+    pub async fn get_withdrawals(
+        &self,
+        withdrawal_id: Option<Uuid>,
+        last_cursor: Option<&str>,
+        limit: Option<u32>,
+    ) -> Result<Page<WithdrawalRecord>> {
+        let mut query = QueryString::new("/custody/get-withdrawals");
+        if let Some(withdrawal_id) = withdrawal_id {
+            query.push("withdrawal_id", &withdrawal_id.to_string());
+        }
+        query.push_page(last_cursor, limit);
+
+        self.request(Method::GET, &query.path, None::<&()>, true)
             .await
     }
 
@@ -370,8 +395,31 @@ impl Client {
         if let Some(asset_id) = filter.asset_id {
             query.push("asset_id", &asset_id.to_string());
         }
+        if let Some(account) = filter.account {
+            query.push("account", &wire_name(&account)?);
+        }
+        if let Some(direction) = filter.direction {
+            query.push("direction", &wire_name(&direction)?);
+        }
+        if !filter.reasons.is_empty() {
+            let reasons = filter
+                .reasons
+                .iter()
+                .map(wire_name)
+                .collect::<Result<Vec<_>>>()?;
+            query.push("reasons", &reasons.join(","));
+        }
+        if let Some(min_amount) = filter.min_amount {
+            query.push("min_amount", &min_amount.to_string());
+        }
+        if let Some(max_amount) = filter.max_amount {
+            query.push("max_amount", &max_amount.to_string());
+        }
         if let Some(from) = filter.from {
             query.push("from", &from.to_rfc3339());
+        }
+        if let Some(to) = filter.to {
+            query.push("to", &to.to_rfc3339());
         }
         query.push_page(filter.last_cursor.as_deref(), filter.limit);
 
@@ -978,6 +1026,14 @@ impl QueryString {
         if let Some(limit) = limit {
             self.push("limit", &limit.to_string());
         }
+    }
+}
+
+/// The string a unit enum variant serializes to.
+fn wire_name(value: &impl Serialize) -> Result<String> {
+    match serde_json::to_value(value).map_err(Error::Encode)? {
+        serde_json::Value::String(name) => Ok(name),
+        other => Ok(other.to_string()),
     }
 }
 

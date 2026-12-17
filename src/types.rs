@@ -164,6 +164,15 @@ pub enum QuoteStatus {
 
 // Auth
 
+/// The account and credential behind a request.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct WhoamiResponse {
+    pub user_id: UserId,
+    pub scopes: Vec<String>,
+    /// The API key that signed the request; `None` for a session.
+    pub api_key_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SignupRequest {
     pub email: String,
@@ -347,8 +356,18 @@ pub struct LedgerQuery {
     /// `true` keeps only USDC entries; `false` keeps only market-asset entries.
     pub usdc: Option<bool>,
     pub asset_id: Option<AssetId>,
+    pub account: Option<LedgerAccount>,
+    pub direction: Option<LedgerDirection>,
+    /// Only entries with one of these reasons. Empty keeps every reason.
+    pub reasons: Vec<LedgerReason>,
+    /// Minimum absolute delta, in native token units.
+    pub min_amount: Option<U256>,
+    /// Maximum absolute delta, in native token units.
+    pub max_amount: Option<U256>,
     /// Only entries at or after this instant.
     pub from: Option<DateTime<Utc>>,
+    /// Only entries at or before this instant.
+    pub to: Option<DateTime<Utc>>,
     pub last_cursor: Option<String>,
     pub limit: Option<u32>,
 }
@@ -395,6 +414,39 @@ pub struct WithdrawResponse {
     /// original id.
     pub withdrawal_id: Uuid,
     pub status: WithdrawStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WithdrawalTransactionStatus {
+    Waiting,
+    Accepted,
+    Reverted,
+    Failed,
+}
+
+/// One onchain transaction of a withdrawal.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct WithdrawalTransaction {
+    /// Globally unique; the stable key for this transaction.
+    pub job_id: Uuid,
+    pub status: WithdrawalTransactionStatus,
+    /// Present once broadcast. Can change if the job is re-signed.
+    pub transaction_hash: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// One of the user's withdrawals.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct WithdrawalRecord {
+    pub withdrawal_id: Uuid,
+    pub amount: U256,
+    /// `None` for USDC withdrawals.
+    pub asset_id: Option<AssetId>,
+    pub chain: Chain,
+    pub status: WithdrawStatus,
+    pub transactions: Vec<WithdrawalTransaction>,
+    pub created_at: DateTime<Utc>,
 }
 
 /// A split of USDC into a market's two outcome tokens, or a merge of the two
