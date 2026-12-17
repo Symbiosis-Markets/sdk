@@ -699,6 +699,155 @@ pub struct BookIdentifier {
     pub asset_id: AssetId,
 }
 
+// Margin
+
+/// An amount of one outcome token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenHolding {
+    pub venue: Venue,
+    pub asset_id: AssetId,
+    pub amount: U256,
+}
+
+impl TokenHolding {
+    pub fn new(venue: Venue, asset_id: AssetId, amount: U256) -> Self {
+        Self {
+            venue,
+            asset_id,
+            amount,
+        }
+    }
+}
+
+/// The user's margin account.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct MarginAccount {
+    /// USDC margin is covering against the holdings.
+    pub advance: U256,
+    /// The least the holdings pay in any outcome. A refresh moves the
+    /// advance to it.
+    pub guaranteed_payout: U256,
+    pub holdings: Vec<TokenHolding>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HoldingsBody<'a> {
+    pub tokens: &'a [TokenHolding],
+}
+
+/// USDC between the user's balance and their margin account. At most one of
+/// `paid` and `received` is non-zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct CashResponse {
+    pub paid: U256,
+    pub received: U256,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct GetResolvedResponse {
+    /// Newest resolution first.
+    pub positions: Vec<ResolvedPosition>,
+}
+
+/// A resolved market's tokens in the balance or the margin account.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ResolvedPosition {
+    pub venue: Venue,
+    pub condition_id: B256,
+    pub yes_asset_id: AssetId,
+    pub no_asset_id: AssetId,
+    /// In the margin account. Otherwise in the balance.
+    pub margin: bool,
+    pub yes: U256,
+    pub no: U256,
+    /// USDC the tokens pay.
+    pub payout: U256,
+    /// Whether redemption has been asked for. The payout arrives once it
+    /// settles on-chain.
+    pub redeeming: bool,
+    pub resolved_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct ValueHoldingsResponse {
+    /// The least the holdings pay in any outcome: the advance they would
+    /// earn.
+    pub guaranteed_payout: U256,
+    /// The version of the model that priced them, if it has one.
+    pub oracle_version: Option<B256>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TokensBody<'a> {
+    pub tokens: &'a [BookIdentifier],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SuggestBasketResponse {
+    /// At most four of the tokens, on different markets, in pairs. One token
+    /// of each pair pays in every outcome. Empty when the tokens hold no
+    /// such pair.
+    pub tokens: Vec<BookIdentifier>,
+    /// What margin covers of one share of each token.
+    pub covered: U256,
+    /// What one share of each token costs at Polymarket's asks.
+    pub cost: U256,
+    /// The version of the model that answered, if it has one.
+    pub oracle_version: Option<B256>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct GetMarketsResponse {
+    /// One per requested token, in request order.
+    pub markets: Vec<TokenMarket>,
+    /// The version of the model that answered, if it has one.
+    pub oracle_version: Option<B256>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct TokenMarket {
+    pub venue: Venue,
+    pub asset_id: AssetId,
+    /// `None` when margin does not price the token, which then earns no
+    /// advance.
+    pub coverage: Option<Coverage>,
+}
+
+/// A token's market and the markets related to it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Coverage {
+    /// Whether the token pays when its market is YES.
+    pub yes: bool,
+    pub market: Market,
+    /// Markets that are YES whenever this one is.
+    pub implies: Vec<Market>,
+    /// Markets that make this one YES when they are.
+    pub implied_by: Vec<Market>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct Market {
+    pub venue: Venue,
+    pub condition_id: B256,
+    pub status: MarketStatus,
+    pub yes_asset_id: Option<AssetId>,
+    pub no_asset_id: Option<AssetId>,
+}
+
+/// A market's outcome, resolved or forced by another market's resolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MarketStatus {
+    Open,
+    Yes,
+    No,
+    /// The YES token pays `numerator / denominator` of a dollar.
+    Split {
+        numerator: u64,
+        denominator: u64,
+    },
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct ErrorResponse {
     pub error: String,

@@ -9,14 +9,17 @@ use serde::de::DeserializeOwned;
 #[cfg(feature = "ws")]
 use crate::types::BasketQuote;
 use crate::types::{
-    AcceptBasketResponse, ApiKeySummary, AssetId, AuditEvent, B256, BalanceResponse, Chain,
-    ConversionRequest, ConversionResponse, CreateApiKeyRequest, CreateApiKeyResponse,
-    CreateDepositAddressRequest, CreateQuoteBody, DepositAddress, ErrorResponse,
-    GetBasketQuotesResponse, GetDepositAddressesResponse, GetQuotesByRequestResponse, LedgerEntry,
-    LedgerQuery, LoginRequest, LoginResponse, OfferQuoteResponse, Page, PublicQuoteRequest,
-    QuoteBasketBody, QuoteId, RequestBasketBody, RequestId, RequestQuoteBody, RequestQuoteResponse,
-    SignupRequest, SignupResponse, U256, UsdcBalanceResponse, UserBasketRequest, UserQuote,
-    UserRfqMatch, Venue, VenueBalance, WithdrawRequest, WithdrawResponse, WsTicketResponse,
+    AcceptBasketResponse, ApiKeySummary, AssetId, AuditEvent, B256, BalanceResponse,
+    BookIdentifier, CashResponse, Chain, ConversionRequest, ConversionResponse,
+    CreateApiKeyRequest, CreateApiKeyResponse, CreateDepositAddressRequest, CreateQuoteBody,
+    DepositAddress, ErrorResponse, GetBasketQuotesResponse, GetDepositAddressesResponse,
+    GetMarketsResponse, GetQuotesByRequestResponse, GetResolvedResponse, HoldingsBody, LedgerEntry,
+    LedgerQuery, LoginRequest, LoginResponse, MarginAccount, OfferQuoteResponse, Page,
+    PublicQuoteRequest, QuoteBasketBody, QuoteId, RequestBasketBody, RequestId, RequestQuoteBody,
+    RequestQuoteResponse, SignupRequest, SignupResponse, SuggestBasketResponse, TokenHolding,
+    TokensBody, U256, UsdcBalanceResponse, UserBasketRequest, UserQuote, UserRfqMatch,
+    ValueHoldingsResponse, Venue, VenueBalance, WithdrawRequest, WithdrawResponse,
+    WsTicketResponse,
 };
 use crate::{Error, Result};
 
@@ -599,6 +602,85 @@ impl Client {
             .await
     }
 
+    // Margin
+
+    /// The user's margin account: its holdings, advance and guaranteed
+    /// payout. It opens the first time it is used.
+    pub async fn get_margin_account(&self) -> Result<MarginAccount> {
+        self.request(Method::GET, "/margin/get-account", None::<&()>, true)
+            .await
+    }
+
+    /// Move tokens from the balance into the margin account. Requires the
+    /// `trade` scope.
+    pub async fn add_margin_tokens(&self, tokens: &[TokenHolding]) -> Result<CashResponse> {
+        let body = HoldingsBody { tokens };
+
+        self.request(Method::POST, "/margin/add-tokens", Some(&body), true)
+            .await
+    }
+
+    /// Move tokens from the margin account back into the balance. Requires
+    /// the `trade` scope.
+    pub async fn remove_margin_tokens(&self, tokens: &[TokenHolding]) -> Result<CashResponse> {
+        let body = HoldingsBody { tokens };
+
+        self.request(Method::POST, "/margin/remove-tokens", Some(&body), true)
+            .await
+    }
+
+    /// Move the advance to the current guaranteed payout. Requires the
+    /// `trade` scope.
+    pub async fn refresh_margin_account(&self) -> Result<CashResponse> {
+        self.request(Method::POST, "/margin/refresh-account", None::<&()>, true)
+            .await
+    }
+
+    /// The user's tokens in resolved markets, in the balance and the margin
+    /// account, with what they pay.
+    pub async fn get_resolved_positions(&self) -> Result<GetResolvedResponse> {
+        self.request(Method::GET, "/margin/get-resolved", None::<&()>, true)
+            .await
+    }
+
+    /// Redeem the balance's tokens of a resolved market for USDC. Tokens in
+    /// the margin account redeem on their own. Requires the `trade` scope.
+    pub async fn redeem_market(&self, condition_id: B256) -> Result<()> {
+        let body = serde_json::json!({ "condition_id": condition_id });
+
+        self.request_empty(Method::POST, "/margin/redeem-market", Some(&body))
+            .await
+    }
+
+    /// The guaranteed payout of a set of tokens, up to 256. Nothing moves.
+    pub async fn value_holdings(&self, tokens: &[TokenHolding]) -> Result<ValueHoldingsResponse> {
+        let body = HoldingsBody { tokens };
+
+        self.request(Method::POST, "/margin/value-holdings", Some(&body), true)
+            .await
+    }
+
+    /// Pick, from up to 256 tokens, the basket with the most of its cost
+    /// covered by margin.
+    pub async fn suggest_basket(&self, tokens: &[BookIdentifier]) -> Result<SuggestBasketResponse> {
+        let body = TokensBody { tokens };
+
+        self.request(Method::POST, "/margin/suggest-basket", Some(&body), true)
+            .await
+    }
+
+    /// For up to 32 tokens, each token's market and the markets related to
+    /// it.
+    pub async fn get_margin_markets(
+        &self,
+        tokens: &[BookIdentifier],
+    ) -> Result<GetMarketsResponse> {
+        let body = TokensBody { tokens };
+
+        self.request(Method::POST, "/margin/get-markets", Some(&body), true)
+            .await
+    }
+
     // Websockets
 
     /// Connect the user event stream: quotes on the user's requests, RFQ
@@ -617,7 +699,7 @@ impl Client {
     #[cfg(feature = "ws")]
     pub async fn rfq_stream(
         &self,
-        markets: &[crate::types::BookIdentifier],
+        markets: &[BookIdentifier],
     ) -> Result<crate::ws::RfqSubscription> {
         let ws_url = self.ws_url.as_deref().ok_or(Error::MissingWsUrl)?;
         let ticket = self.ws_ticket().await?.ticket;
