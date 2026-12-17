@@ -200,10 +200,15 @@ while let Some(request) = subscription.next_request().await {
 # }
 ```
 
-Tickets are short-lived and single-use. `user_stream_reconnecting` wraps the
-user stream with automatic reconnection; for an RFQ stream, reconnect by
-calling `rfq_stream` again (a fresh subscription re-delivers the snapshot).
 `basket_stream` carries every open basket request the same way.
+
+Tickets are short-lived and single-use. `user_stream_reconnecting`,
+`rfq_stream_reconnecting` and `basket_stream_reconnecting` reconnect on their
+own, backing off while the service is unreachable. The RFQ and basket streams
+never return a request twice, across the snapshot, the live flow and
+reconnects. The user stream replays RFQ matches made while it was
+disconnected and yields `UserStreamItem::Reconnected` so other state can be
+reloaded.
 
 ## Examples
 

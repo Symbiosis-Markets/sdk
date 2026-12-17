@@ -35,11 +35,16 @@ pub mod sign;
 pub mod types;
 
 #[cfg(feature = "ws")]
+mod reconnect;
+#[cfg(feature = "ws")]
 pub mod ws;
 
-#[cfg(feature = "ws")]
-pub use client::ReconnectingUserStream;
 pub use client::{Client, ClientBuilder, Credential, PRODUCTION_URL, PRODUCTION_WS_URL};
 pub use error::Error;
+#[cfg(feature = "ws")]
+pub use reconnect::{
+    ReconnectingBasketSubscription, ReconnectingRfqSubscription, ReconnectingUserStream,
+    UserStreamItem,
+};
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

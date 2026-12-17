@@ -9,7 +9,9 @@
 //! Tickets are single-use and short-lived, so reconnecting means minting a
 //! fresh ticket; [`crate::Client::user_stream`],
 //! [`crate::Client::rfq_stream`] and [`crate::Client::basket_stream`] do both
-//! in one call.
+//! in one call. Their `_reconnecting` variants also reconnect on their own.
+
+use std::collections::HashSet;
 
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -19,7 +21,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 use crate::types::{
     AssetId, BasketMatch, BasketQuote, BasketRequest, BookIdentifier, MatchId, PublicQuoteRequest,
-    Quote, QuoteId, RequestId, UserId, Venue,
+    Quote, QuoteId, RequestId, UserId, UserRfqMatch, Venue,
 };
 use crate::{Error, Result};
 
@@ -39,6 +41,20 @@ pub struct RfqMatch {
     /// Scaled by [`crate::types::SCALE_FACTOR`].
     pub price: u64,
     pub fee_bps: u16,
+}
+
+impl From<UserRfqMatch> for RfqMatch {
+    fn from(m: UserRfqMatch) -> Self {
+        RfqMatch {
+            match_id: m.match_id,
+            request_id: m.request_id,
+            quote_id: m.quote_id,
+            requester_id: m.requester_id,
+            quoter_id: m.quoter_id,
+            price: m.price,
+            fee_bps: m.fee_bps,
+        }
+    }
 }
 
 /// The open requests in one subscribed market, sent as the first RFQ frame.
@@ -140,64 +156,99 @@ impl std::fmt::Debug for EventStream {
 }
 
 /// An RFQ subscription: the snapshot taken at subscribe time plus the live
-/// stream of events from that point on. Events may overlap the snapshot;
-/// sequencing them is the consumer's job.
+/// stream of events from that point on. Events may overlap the snapshot.
 #[derive(Debug)]
 pub struct RfqSubscription {
     pub snapshot: Vec<RfqRequestSnapshot>,
     pub events: EventStream,
+    pub(crate) seen: HashSet<RequestId>,
 }
 
 impl RfqSubscription {
     /// The next open request: the snapshot entries first, then live
     /// `RFQRequest` events, so one loop covers requests that were already
-    /// open and requests that arrive later. Other event kinds are skipped;
-    /// consume [`Self::events`] directly to see them. Drains
-    /// [`Self::snapshot`] as it goes.
+    /// open and requests that arrive later. Each request is returned once.
+    /// Other event kinds are skipped; consume [`Self::events`] directly to
+    /// see them. Drains [`Self::snapshot`] as it goes.
     pub async fn next_request(&mut self) -> Option<Result<PublicQuoteRequest>> {
         while let Some(market) = self.snapshot.first_mut() {
             if market.requests.is_empty() {
                 self.snapshot.remove(0);
-            } else {
-                return Some(Ok(market.requests.remove(0)));
+                continue;
+            }
+
+            let request = market.requests.remove(0);
+            if self.seen.insert(request.request_id) {
+                return Some(Ok(request));
             }
         }
 
         loop {
             match self.events.next_event().await? {
-                Ok(WsEvent::RfqRequest(request)) => return Some(Ok(request)),
+                Ok(WsEvent::RfqRequest(request)) if self.seen.insert(request.request_id) => {
+                    return Some(Ok(request));
+                }
                 Ok(_) => continue,
                 Err(error) => return Some(Err(error)),
             }
         }
     }
+
+    /// Keeps the requests of `seen` that are still in the snapshot.
+    pub(crate) fn inherit_seen(&mut self, seen: HashSet<RequestId>) {
+        let open: HashSet<RequestId> = self
+            .snapshot
+            .iter()
+            .flat_map(|market| market.requests.iter().map(|request| request.request_id))
+            .collect();
+
+        self.seen = seen.into_iter().filter(|id| open.contains(id)).collect();
+    }
 }
 
 /// A basket subscription: the open basket requests at subscribe time plus
 /// the live stream of events from that point on. Events may overlap the
-/// snapshot; sequencing them is the consumer's job.
+/// snapshot.
 #[derive(Debug)]
 pub struct BasketSubscription {
     pub snapshot: Vec<BasketRequest>,
     pub events: EventStream,
+    pub(crate) seen: HashSet<RequestId>,
 }
 
 impl BasketSubscription {
     /// The next open basket request: the snapshot entries first, oldest
-    /// first, then live `BasketRequest` events. Other event kinds are
-    /// skipped. Drains [`Self::snapshot`] as it goes.
+    /// first, then live `BasketRequest` events. Each request is returned
+    /// once. Other event kinds are skipped. Drains [`Self::snapshot`] as it
+    /// goes.
     pub async fn next_request(&mut self) -> Option<Result<BasketRequest>> {
-        if !self.snapshot.is_empty() {
-            return Some(Ok(self.snapshot.remove(0)));
+        while !self.snapshot.is_empty() {
+            let request = self.snapshot.remove(0);
+            if self.seen.insert(request.request_id) {
+                return Some(Ok(request));
+            }
         }
 
         loop {
             match self.events.next_event().await? {
-                Ok(WsEvent::BasketRequest(request)) => return Some(Ok(request)),
+                Ok(WsEvent::BasketRequest(request)) if self.seen.insert(request.request_id) => {
+                    return Some(Ok(request));
+                }
                 Ok(_) => continue,
                 Err(error) => return Some(Err(error)),
             }
         }
+    }
+
+    /// Keeps the requests of `seen` that are still in the snapshot.
+    pub(crate) fn inherit_seen(&mut self, seen: HashSet<RequestId>) {
+        let open: HashSet<RequestId> = self
+            .snapshot
+            .iter()
+            .map(|request| request.request_id)
+            .collect();
+
+        self.seen = seen.into_iter().filter(|id| open.contains(id)).collect();
     }
 }
 
@@ -224,6 +275,7 @@ pub async fn connect_rfq(
     Ok(RfqSubscription {
         snapshot,
         events: EventStream { inner },
+        seen: HashSet::new(),
     })
 }
 
@@ -236,6 +288,7 @@ pub async fn connect_basket(ws_url: &str, ticket: &str) -> Result<BasketSubscrip
     Ok(BasketSubscription {
         snapshot,
         events: EventStream { inner },
+        seen: HashSet::new(),
     })
 }
 

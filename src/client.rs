@@ -766,14 +766,44 @@ impl Client {
     }
 
     /// The user stream with automatic reconnection: when the connection
-    /// drops, a fresh ticket is minted and the stream resumes after a short
-    /// pause. Events sent while disconnected are not replayed.
+    /// drops, it reconnects with a fresh ticket, backing off while the
+    /// service is unreachable. RFQ matches made while disconnected are
+    /// replayed; other missed events are not.
     #[cfg(feature = "ws")]
-    pub async fn user_stream_reconnecting(&self) -> Result<ReconnectingUserStream> {
-        Ok(ReconnectingUserStream {
-            inner: self.user_stream().await?,
-            client: self.clone(),
-        })
+    pub async fn user_stream_reconnecting(&self) -> Result<crate::ReconnectingUserStream> {
+        let inner = self.user_stream().await?;
+
+        Ok(crate::ReconnectingUserStream::new(self.clone(), inner))
+    }
+
+    /// [`Self::rfq_stream`] with automatic reconnection. Each reconnect
+    /// subscribes anew, and requests already returned are not returned again.
+    #[cfg(feature = "ws")]
+    pub async fn rfq_stream_reconnecting(
+        &self,
+        markets: &[BookIdentifier],
+    ) -> Result<crate::ReconnectingRfqSubscription> {
+        let inner = self.rfq_stream(markets).await?;
+
+        Ok(crate::ReconnectingRfqSubscription::new(
+            self.clone(),
+            markets.to_vec(),
+            inner,
+        ))
+    }
+
+    /// [`Self::basket_stream`] with automatic reconnection. Each reconnect
+    /// subscribes anew, and requests already returned are not returned again.
+    #[cfg(feature = "ws")]
+    pub async fn basket_stream_reconnecting(
+        &self,
+    ) -> Result<crate::ReconnectingBasketSubscription> {
+        let inner = self.basket_stream().await?;
+
+        Ok(crate::ReconnectingBasketSubscription::new(
+            self.clone(),
+            inner,
+        ))
     }
 
     /// The whole taker flow in one call: request a quote, accept the first
@@ -942,36 +972,6 @@ impl Client {
             status: status.as_u16(),
             message,
         })
-    }
-}
-
-/// [`Client::user_stream`] wrapped with reconnection: connection drops are
-/// healed by minting a fresh ticket, while errors reconnecting cannot fix (a
-/// revoked credential, an undecodable frame) are returned.
-#[cfg(feature = "ws")]
-#[derive(Debug)]
-pub struct ReconnectingUserStream {
-    client: Client,
-    inner: crate::ws::EventStream,
-}
-
-#[cfg(feature = "ws")]
-impl ReconnectingUserStream {
-    const RECONNECT_PAUSE: Duration = Duration::from_secs(1);
-
-    /// The next event; reconnects instead of ending when the connection
-    /// closes or fails.
-    pub async fn next_event(&mut self) -> Result<crate::ws::WsEvent> {
-        loop {
-            match self.inner.next_event().await {
-                Some(Ok(event)) => return Ok(event),
-                Some(Err(Error::Ws(_))) | None => {
-                    tokio::time::sleep(Self::RECONNECT_PAUSE).await;
-                    self.inner = self.client.user_stream().await?;
-                }
-                Some(Err(error)) => return Err(error),
-            }
-        }
     }
 }
 
